@@ -18,6 +18,16 @@ android {
         buildConfigField("boolean", "NATIVE_PROBE", "false")
     }
 
+    if (providers.gradleProperty("compareProot").orNull == "true") {
+        check(!nativeProbe)
+        sourceSets.named("debug") {
+            java.srcDir("src/benchmark/java")
+            assets.srcDir("src/benchmark/assets")
+            manifest.srcFile("src/benchmark/AndroidManifest.xml")
+            jniLibs.srcDir(layout.buildDirectory.dir("comparison/jni"))
+        }
+    }
+
     if (nativeProbe) {
         buildTypes.named("debug") {
             applicationIdSuffix = ".probe"
@@ -31,6 +41,7 @@ android {
 
     buildFeatures.buildConfig = true
     packaging.jniLibs.useLegacyPackaging = true
+    packaging.jniLibs.keepDebugSymbols += "**/libalr_*so"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -23,7 +23,136 @@ if [ -d /sys/class/net/eth0 ]; then
         printf '%s dl-cdn.alpinelinux.org # andmx-runtime-mirror\n' "$mirror" >> /etc/hosts
     fi
 fi
+start_ubuntu() (
+    set -e
+    ip link set lo up
+    disk=/dev/vdb
+    if [ "$(cat /sys/block/vda/ro)" = 1 ]; then disk=/dev/vda; fi
+    state=/var/lib/alr-ubuntu/$1
+    mkdir -p /mnt/ubuntu /ubuntu "$state/upper" "$state/work"
+    mount -t squashfs -o ro "$disk" /mnt/ubuntu
+    mount -t overlay overlay -o "lowerdir=/mnt/ubuntu,upperdir=$state/upper,workdir=$state/work" /ubuntu
+    mkdir -p /ubuntu/dev /ubuntu/sys /ubuntu/proc /ubuntu/run /ubuntu/tmp /dev/shm /dev/pts
+    mount -t devpts devpts /dev/pts
+    mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+    mount --rbind /dev /ubuntu/dev
+    mount --bind /sys /ubuntu/sys
+    mount -t proc proc /ubuntu/proc
+    mount -t tmpfs tmpfs /ubuntu/run
+    mount -t tmpfs -o mode=1777 tmpfs /ubuntu/tmp
+    if grep -qw runtime.packages=1 /proc/cmdline; then
+        mkdir -p /ubuntu/run/alr /ubuntu/var/cache/apt/archives/partial /ubuntu/var/lib/apt/lists/partial
+        printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg by-hash=no] copy:/opt/archive plucky main universe\n' >/ubuntu/run/alr/packages.list
+        if [ -e /sys/class/net/eth0 ]; then
+            cp /etc/resolv.conf /ubuntu/run/alr/resolv.conf
+            rm -f /ubuntu/etc/resolv.conf
+            cp /ubuntu/run/alr/resolv.conf /ubuntu/etc/resolv.conf
+        fi
+        touch /ubuntu/run/alr/ready
+        exit 0
+    fi
+    cp /sbin/android-runtime-desktop /ubuntu/run/desktop.py
+    exec chroot /ubuntu /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root USER=root LOGNAME=root SHELL=/bin/bash LANG=C.UTF-8 DISPLAY=:1 XDG_RUNTIME_DIR=/run/user/0 NO_AT_BRIDGE=1 GTK_USE_PORTAL=0 LP_NUM_THREADS=1 /bin/bash -se <<'DESKTOP'
+mkdir -p /run/user/0 /run/alr /tmp/.X11-unix
+chmod 700 /run/user/0
+chmod 1777 /tmp/.X11-unix
+if [ ! -s /etc/machine-id ]; then dbus-uuidgen --ensure=/etc/machine-id; fi
+echo "127.0.0.1 localhost alpine" >/etc/hosts
+mkdir -p /run/dbus
+dbus-daemon --system --fork
+if grep -qw runtime.virgl=1 /proc/cmdline; then
+    cat >/run/alr/xorg.conf <<'XORG'
+Section "ServerFlags"
+    Option "AutoAddDevices" "false"
+    Option "AllowEmptyInput" "true"
+    Option "AutoAddGPU" "false"
+EndSection
+Section "Device"
+    Identifier "VirtIO"
+    Driver "modesetting"
+    Option "kmsdev" "/dev/dri/card0"
+    Option "AccelMethod" "glamor"
+    Option "PageFlip" "false"
+EndSection
+Section "Screen"
+    Identifier "Desktop"
+    Device "VirtIO"
+    DefaultDepth 24
+    SubSection "Display"
+        Depth 24
+        Modes "640x480"
+    EndSubSection
+EndSection
+XORG
+    /usr/lib/xorg/Xorg :1 -config /run/alr/xorg.conf -logfile /run/alr/Xorg.log -nolisten tcp -noreset -novtswitch vt1 &
+elif grep -qw runtime.xclient=1 /proc/cmdline; then
+    Xvfb :1 -br -extension GLX -extension Composite -extension MIT-SHM -screen 0 640x480x24 -listen tcp -noreset &
+else
+    Xvfb :1 -extension GLX -extension Composite -screen 0 640x480x24 -fbdir /run/alr -nolisten tcp -noreset &
+fi
+server=$!
+for i in {1..200}; do
+    kill -0 "$server"
+    if [ -S /tmp/.X11-unix/X1 ]; then break; fi
+    sleep .1
+done
+test -S /tmp/.X11-unix/X1
+if grep -qw runtime.xclient=1 /proc/cmdline; then
+    xhost +inet:192.168.76.2
+    touch /run/alr/x11-ready
+    wait "$server"
+    exit $?
+fi
 cd /root
+exec dbus-run-session -- /bin/bash -c '
+    xfce4-session &
+    desktop=$!
+    if ! grep -qw runtime.editor=1 /proc/cmdline; then wait "$desktop"; exit $?; fi
+    if ! grep -qw runtime.parallel=1 /proc/cmdline; then
+        for i in {1..200}; do
+            kill -0 "$desktop" || exit 1
+            if pgrep -x xfce4-panel >/dev/null; then break; fi
+            sleep .3
+        done
+    fi
+    mousepad --disable-server &
+    wait "$desktop"
+'
+DESKTOP
+)
+for option in $(cat /proc/cmdline); do
+    case "$option" in
+        runtime.ubuntu=*) start_ubuntu "${option#runtime.ubuntu=}" >/run/ubuntu.log 2>&1 & ;;
+    esac
+done
+cd /root
+if grep -qw runtime.exec=1 /proc/cmdline; then
+    if grep -qw runtime.scratch=1 /proc/cmdline; then
+        export TMPDIR=/run/alr-scratch
+        if ! mkdir -p "$TMPDIR" || ! mount -t tmpfs -o size=64m,mode=0700 tmpfs "$TMPDIR"; then
+            echo "Cannot mount volatile scratch space"
+            poweroff -f
+            exit 1
+        fi
+    fi
+    port=
+    for name in /sys/class/virtio-ports/*/name; do
+        if [ "$(cat "$name")" = org.andmx.exec ]; then
+            dir=${name%/name}
+            port=/dev/${dir##*/}
+            break
+        fi
+    done
+    if [ -z "$port" ]; then
+        ls /dev/vport* /sys/class/virtio-ports
+        dmesg | grep -E 'virtio|drm'
+    fi
+    /sbin/android-runtime-exec "${port:-/dev/vport0p1}"
+    echo "Execution agent exit $?"
+    sync
+    poweroff -f
+    exit 1
+fi
 printf '\nAlpine Linux %s (aarch64)\n' "$(cat /etc/alpine-release)"
 printf 'ALPINE_RUNTIME_READY\n'
 setsid /bin/sh -c 'exec /bin/sh -il </dev/ttyAMA0 >/dev/ttyAMA0 2>&1'

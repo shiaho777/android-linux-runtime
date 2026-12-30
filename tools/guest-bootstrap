@@ -5,14 +5,22 @@ export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 mount -t devtmpfs devtmpfs /dev
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
-modprobe virtio_mmio
-modprobe virtio_blk
-modprobe virtio_net
 for module in /runtime-modules/*; do
     insmod "$module"
 done
+if [ -d /graphics-modules ]; then
+    for module in /graphics-modules/*; do
+        insmod "$module"
+    done
+fi
+disk=/dev/vda
+if [ "$(cat /sys/block/vda/ro)" = 1 ]; then disk=/dev/vdb; fi
 mkdir -p /sysroot
-mount -t ext4 /dev/vda /sysroot
+if grep -qw runtime.noatime=1 /proc/cmdline; then
+    mount -t ext4 -o noatime "$disk" /sysroot
+else
+    mount -t ext4 "$disk" /sysroot
+fi
 installed=/sysroot/.alpine-runtime-installed
 init=/sysroot/sbin/android-runtime-init
 if [ ! -f "$installed" ]; then
@@ -21,6 +29,15 @@ fi
 if ! chroot /sysroot /bin/busybox true; then
     echo "Alpine boot files failed validation. The virtual disk was kept."
     poweroff -f
+fi
+if [ -f /desktop.py ] && ! cmp -s /desktop.py /sysroot/sbin/android-runtime-desktop; then
+    cp /desktop.py /sysroot/sbin/android-runtime-desktop.new
+    mv -f /sysroot/sbin/android-runtime-desktop.new /sysroot/sbin/android-runtime-desktop
+fi
+if ! cmp -s /runtime-exec /sysroot/sbin/android-runtime-exec; then
+    cp /runtime-exec /sysroot/sbin/android-runtime-exec.new
+    chmod 700 /sysroot/sbin/android-runtime-exec.new
+    mv -f /sysroot/sbin/android-runtime-exec.new /sysroot/sbin/android-runtime-exec
 fi
 if ! cmp -s /runtime-init "$init"; then
     cp /runtime-init "$init.new"
@@ -32,6 +49,8 @@ if [ ! -f "$installed" ]; then
     touch "$installed"
 fi
 sync
+disk=/dev/vda
+if [ "$(cat /sys/block/vda/ro)" = 1 ]; then disk=/dev/vdb; fi
 mkdir -p /sysroot/proc /sysroot/sys /sysroot/dev
 mount --move /proc /sysroot/proc
 mount --move /sys /sysroot/sys

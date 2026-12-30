@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+set -eu
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+for m in /modules/*; do insmod "$m";done
+mount -t ext4 /dev/vda /data
+if [ "$mode" = install ];then
+    cp /libanswer.so /data/
+    chmod 0500 /data/libanswer.so
+    sha256sum -c /known
+fi
+/probe "$mode" "$measurement" "$marker"
+umount /data
+echo "PASS $mode"
+poweroff -f
